@@ -1,48 +1,49 @@
 # Copy Cat
 
-Copy Cat là ứng dụng macOS để chụp một vùng màn hình, chỉnh sửa ảnh và dịch ngay phần chữ trong ảnh. Ứng dụng hỗ trợ máy Mac dùng Apple Silicon hoặc Intel chạy macOS 15.2 trở lên.
+Copy Cat is a macOS app for capturing a region of your screen, annotating screenshots, and translating text directly from an image. It runs on Apple Silicon and Intel Macs with macOS 15.2 or later.
 
-[Tải Copy Cat từ GitHub Releases](https://github.com/Duy-Company/copy-cat/releases/latest)
+[Download Copy Cat from GitHub Releases](https://github.com/Duy-Company/copy-cat/releases/latest)
 
-## Tính năng
+## Features
 
-- **Chụp vùng bằng phím tắt.** Mặc định là **⌘⇧D**. Có thể đổi phím tắt hoặc dùng **Replace macOS Screenshot** để chọn **⌘⇧4**.
-- **Chọn, sao chép và dịch chữ trên ảnh.** Kéo để chọn chữ, nhấn **⌘C** để sao chép hoặc bấm biểu tượng dịch. Copy Cat cũng nhận dạng mã QR và mã vạch.
-- **Chú thích ảnh.** Vẽ tự do, thêm mũi tên, hình chữ nhật, chữ, số thứ tự hoặc làm mờ vùng ảnh. Có thể di chuyển, đổi kích thước chú thích, hoàn tác và làm lại.
-- **Thêm khung cho ảnh.** Chọn Minimal, Gradient, Night, Window, Browser hoặc Paper. Rê chuột để xem mẫu, bấm để áp dụng ngay. Copy Cat nhớ mẫu cuối và cho phép chỉnh khoảng đệm, bóng đổ trong **Settings → Frames**.
-- **Sao chép, lưu hoặc ghim.** **Copy Image** đưa PNG vào clipboard, **Save** lưu PNG vào thư mục đã chọn, còn **Pin** giữ ảnh trong cửa sổ nổi. Cả ba dùng ảnh đã ghép chú thích và khung.
-- **Mở cùng macOS.** **Launch at Login** bật mặc định và có thể tắt trong **Settings → General**. Có thể ẩn biểu tượng Copy Cat trên thanh menu trong cùng mục.
+- **Capture a region with a shortcut.** Use **⌘⇧D** by default, record a custom shortcut, or use **Replace macOS Screenshot** to capture with **⌘⇧4**.
+- **Select, copy, and translate text.** Drag to select text in a screenshot, press **⌘C** to copy it, or click the translation icon. Copy Cat also detects QR codes and barcodes.
+- **Annotate screenshots.** Draw freehand or add arrows, rectangles, text, numbered steps, and blur. Move or resize annotations and undo or redo edits.
+- **Frame your screenshots.** Hover to preview Minimal, Gradient, Night, Window, Browser, or Paper. Apply a frame instantly or select **No Frame**. Copy Cat remembers the last choice. Change padding and drop shadows in **Settings → Frames**.
+- **Copy, save, or pin.** Copy a PNG to the clipboard, save it to a chosen folder, or pin it in a floating window. All three include your annotations and frame.
+- **Launch at login.** Copy Cat opens automatically when you sign in by default. Change this behavior or hide the menu bar icon in **Settings → General**.
 
-## Cài đặt và sử dụng
+## Install and use
 
-1. Mở tệp `.dmg` và kéo **Copy Cat** vào **Applications**. Mở app từ thư mục này.
-2. Cho phép Copy Cat chụp màn hình trong **System Settings → Privacy & Security → Screen & System Audio Recording**. Làm theo hướng dẫn mở lại ứng dụng nếu macOS yêu cầu.
-3. Bấm **⌘⇧D**, rồi kéo để chọn vùng. Giữ **Shift** để chọn hình vuông, giữ **Space** để dời vùng đang chọn hoặc nhấn **Esc** để hủy.
-4. Để dịch chữ, chọn ngôn ngữ và tải gói dịch của Apple trong **Settings → Translation**. Mặc định Copy Cat ưu tiên tiếng Việt và tiếng Anh.
+1. Open the `.dmg` and drag **Copy Cat** into **Applications**. Open the app from that folder.
+2. Allow screen capture in **System Settings → Privacy & Security → Screen & System Audio Recording**. Relaunch the app if macOS asks.
+3. Press **⌘⇧D**, then drag to select a region. Hold **Shift** for a square, hold **Space** to move the selection, or press **Esc** to cancel.
+4. Download Apple's language packs in **Settings → Translation** to translate selected text. Copy Cat defaults to Vietnamese and English.
 
-Chọn **Check for Updates…** trong menu Copy Cat hoặc **Settings → About** để tải và cài bản cập nhật trong app.
+Choose **Check for Updates…** in the Copy Cat menu or **Settings → About** to check for and install updates.
 
-## Build và phát hành
+## Build and release
 
-Mở `Copy Cat.xcodeproj` bằng Xcode 26 trở lên. Bản Debug dùng bundle ID riêng để tách cấu hình và quyền chụp màn hình khỏi bản phát hành.
+Open `Copy Cat.xcodeproj` in Xcode 26 or later. Debug has a separate bundle ID for its settings and screen capture permissions.
 
-Để build DMG thử nghiệm trên máy, cài `dmgbuild==1.6.7` trong môi trường Python, rồi chạy:
+Install `dmgbuild==1.6.7` in a Python environment to build a local DMG.
 
 ```sh
 scripts/build-dmg.sh 1.0.0
 ```
 
-GitHub Actions chạy khi đẩy tag dạng `1.0.0`. Workflow build một DMG universal, ký app và DMG bằng **Developer ID Application**, gửi notarization cho Apple và đính kèm ticket vào DMG. Sparkle ký DMG cùng feed `appcast.xml` để Copy Cat có thể xác minh bản cập nhật. Release công khai chứa DMG cài đặt và feed OTA.
+Push an increasing version tag such as `1.0.1` to run the **Release macOS DMG** workflow. To build an existing tag, run the workflow from `main` and enter the tag. Each release contains a universal DMG and its Sparkle update feed, `appcast.xml`.
 
-Cấu hình các GitHub Actions secrets sau trước khi chạy phát hành.
+Set the `SPARKLE_PRIVATE_KEY` repository secret to the EdDSA private key that matches `SUPublicEDKey` in `CopyCat/Info.plist`. The workflow uses that key to sign and verify both the DMG and the update feed. Keep the same bundle ID and Sparkle key across releases.
 
-| Secret | Giá trị |
+Without Apple credentials, the workflow publishes an ad-hoc signed build. macOS Gatekeeper may block the downloaded app because it has no Apple notarization.
+
+To enable Developer ID signing and Apple notarization, set all five of these GitHub Actions secrets. Use the same Apple Developer Team for subsequent Developer ID releases.
+
+| Secret | Value |
 | --- | --- |
-| `MACOS_CERTIFICATE_P12_BASE64` | Chứng chỉ Developer ID Application và khóa riêng xuất thành `.p12`, mã hóa Base64 |
-| `MACOS_CERTIFICATE_PASSWORD` | Mật khẩu của tệp `.p12` |
-| `APPLE_NOTARY_KEY_BASE64` | Khóa API App Store Connect dạng `.p8`, mã hóa Base64 |
-| `APPLE_NOTARY_KEY_ID` | Key ID của khóa API |
-| `APPLE_NOTARY_ISSUER_ID` | Issuer ID của khóa API |
-| `SPARKLE_PRIVATE_KEY` | Khóa riêng EdDSA tương ứng với `SUPublicEDKey` trong `CopyCat/Info.plist` |
-
-Giữ cùng bundle ID, Apple Developer Team và cặp khóa Sparkle cho các bản phát hành. Dùng tag tăng dần như `1.0.1` để Sparkle nhận diện bản mới. Nếu workflow dừng vì thiếu secret, thêm secret rồi chạy lại workflow của tag.
+| `MACOS_CERTIFICATE_P12_BASE64` | Base64-encoded `.p12` containing the Developer ID Application certificate and its private key |
+| `MACOS_CERTIFICATE_PASSWORD` | Password for the `.p12` file |
+| `APPLE_NOTARY_KEY_BASE64` | Base64-encoded App Store Connect API key (`.p8`) |
+| `APPLE_NOTARY_KEY_ID` | App Store Connect API key ID |
+| `APPLE_NOTARY_ISSUER_ID` | App Store Connect API issuer ID |

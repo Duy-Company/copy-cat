@@ -3,45 +3,68 @@ name: Release macOS DMG
 on:
   push:
     tags: ['[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag (X.Y.Z)
+        required: true
+        type: string
 
 permissions:
   contents: write
+
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
 defaults:
   run:
     shell: bash
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.tag || github.ref_name }}
 
 jobs:
   release:
     runs-on: macos-26
     timeout-minutes: 60
     steps:
+      - name: Validate release inputs
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: |
+          [[ "$RELEASE_TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo '::error::Use an existing tag in X.Y.Z format.'
+            exit 1
+          }
+          : "${SPARKLE_PRIVATE_KEY:?Missing repository secret SPARKLE_PRIVATE_KEY}"
+
       - uses: actions/checkout@v4
         with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
           persist-credentials: false
 
-      - name: Configure Developer ID signing
+      - name: Configure optional Developer ID signing
         env:
           MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
           MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
           APPLE_NOTARY_KEY_BASE64: ${{ secrets.APPLE_NOTARY_KEY_BASE64 }}
           APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
           APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
-          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
         run: |
-          [[ "$GITHUB_REF_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          missing=0
-          for name in MACOS_CERTIFICATE_P12_BASE64 MACOS_CERTIFICATE_PASSWORD APPLE_NOTARY_KEY_BASE64 \
-                      APPLE_NOTARY_KEY_ID APPLE_NOTARY_ISSUER_ID SPARKLE_PRIVATE_KEY; do
-            if [[ -z "${!name}" ]]; then
-              echo "::error::Missing repository secret $name"
-              missing=1
-            fi
+          apple_secrets=(MACOS_CERTIFICATE_P12_BASE64 MACOS_CERTIFICATE_PASSWORD APPLE_NOTARY_KEY_BASE64
+                         APPLE_NOTARY_KEY_ID APPLE_NOTARY_ISSUER_ID)
+          missing=()
+          for name in "${apple_secrets[@]}"; do
+            if [[ -z "${!name}" ]]; then missing+=("$name"); fi
           done
-          [[ "$missing" == 0 ]]
+          if (( ${#missing[@]} == ${#apple_secrets[@]} )); then
+            echo '::notice::Using ad-hoc signing. This build will be released without Apple notarization.'
+            exit 0
+          fi
+          if (( ${#missing[@]} > 0 )); then
+            printf '::error::Missing repository secret %s\n' "${missing[@]}"
+            exit 1
+          fi
 
           umask 077
           p12="$RUNNER_TEMP/copy-cat.p12"
@@ -72,18 +95,18 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/dmg-tools"
           "$RUNNER_TEMP/dmg-tools/bin/pip" install dmgbuild==1.6.7
 
-      - name: Build and notarize universal DMG
+      - name: Build universal DMG
         env:
           DMGBUILD: ${{ runner.temp }}/dmg-tools/bin/dmgbuild
           DERIVED_DATA: ${{ runner.temp }}/copy-cat-build
-        run: scripts/build-dmg.sh "$GITHUB_REF_NAME" "build/release/Copy-Cat-$GITHUB_REF_NAME.dmg"
+        run: scripts/build-dmg.sh "$RELEASE_TAG" "build/release/Copy-Cat-$RELEASE_TAG.dmg"
 
       - name: Sign Sparkle update and appcast
         env:
           DERIVED_DATA: ${{ runner.temp }}/copy-cat-build
           SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
         run: |
-          tag="$GITHUB_REF_NAME"
+          tag="$RELEASE_TAG"
           tools="$DERIVED_DATA/SourcePackages/artifacts/sparkle/Sparkle/bin"
           printf '%s\n' "$SPARKLE_PRIVATE_KEY" | "$tools/generate_appcast" --ed-key-file - \
             --download-url-prefix "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/" \
@@ -96,11 +119,11 @@ jobs:
           printf '%s\n' "$SPARKLE_PRIVATE_KEY" | "$tools/sign_update" --ed-key-file - \
             --verify "build/release/Copy-Cat-$tag.dmg" "$signature"
 
-      - name: Publish the signed release
+      - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tag="$GITHUB_REF_NAME"
+          tag="$RELEASE_TAG"
           asset="build/release/Copy-Cat-$tag.dmg"
           appcast="build/release/appcast.xml"
           if draft=$(gh release view "$tag" --json isDraft --jq .isDraft); then
@@ -110,7 +133,11 @@ jobs:
             fi
             gh release upload "$tag" "$asset" "$appcast" --clobber
           else
-            gh release create "$tag" "$asset" "$appcast" --verify-tag --draft --title "Copy Cat $tag" --generate-notes
+            options=(--verify-tag --draft --title "Copy Cat $tag" --generate-notes)
+            if [[ -z "${NOTARY_PROFILE:-}" ]]; then
+              options+=(--notes "This build is ad-hoc signed. macOS Gatekeeper may block it because it has no Apple notarization.")
+            fi
+            gh release create "$tag" "$asset" "$appcast" "${options[@]}"
           fi
           gh release edit "$tag" --draft=false --latest
 
