@@ -1,0 +1,123 @@
+name: Release macOS DMG
+
+on:
+  push:
+    tags: ['[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: write
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  release:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Configure Developer ID signing
+        env:
+          MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_NOTARY_KEY_BASE64: ${{ secrets.APPLE_NOTARY_KEY_BASE64 }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          missing=0
+          for name in MACOS_CERTIFICATE_P12_BASE64 MACOS_CERTIFICATE_PASSWORD APPLE_NOTARY_KEY_BASE64 \
+                      APPLE_NOTARY_KEY_ID APPLE_NOTARY_ISSUER_ID SPARKLE_PRIVATE_KEY; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Missing repository secret $name"
+              missing=1
+            fi
+          done
+          [[ "$missing" == 0 ]]
+
+          umask 077
+          p12="$RUNNER_TEMP/copy-cat.p12"
+          notary_key="$RUNNER_TEMP/copy-cat-notary.p8"
+          trap 'rm -f "$p12" "$notary_key"' EXIT
+          signing_keychain="$RUNNER_TEMP/copy-cat.keychain-db"
+          password=$(openssl rand -hex 24)
+          security create-keychain -p "$password" "$signing_keychain"
+          security set-keychain-settings -lut 14400 "$signing_keychain"
+          security unlock-keychain -p "$password" "$signing_keychain"
+          security list-keychains -d user -s "$signing_keychain" "$HOME/Library/Keychains/login.keychain-db"
+          printf '%s' "$MACOS_CERTIFICATE_P12_BASE64" | base64 -D > "$p12"
+          security import "$p12" -k "$signing_keychain" -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$signing_keychain" >/dev/null
+          identity=$(security find-identity -v -p codesigning "$signing_keychain" | awk '/Developer ID Application:/ {print $2; exit}')
+          : "${identity:?No valid Developer ID Application identity found}"
+          printf '%s' "$APPLE_NOTARY_KEY_BASE64" | base64 -D > "$notary_key"
+          xcrun notarytool store-credentials copy-cat-notary --keychain "$signing_keychain" \
+            --key "$notary_key" --key-id "$APPLE_NOTARY_KEY_ID" --issuer "$APPLE_NOTARY_ISSUER_ID" --validate
+          {
+            echo "SIGNING_IDENTITY=$identity"
+            echo "NOTARY_PROFILE=copy-cat-notary"
+            echo "NOTARY_KEYCHAIN=$signing_keychain"
+          } >> "$GITHUB_ENV"
+
+      - name: Install DMG builder
+        run: |
+          python3 -m venv "$RUNNER_TEMP/dmg-tools"
+          "$RUNNER_TEMP/dmg-tools/bin/pip" install dmgbuild==1.6.7
+
+      - name: Build and notarize universal DMG
+        env:
+          DMGBUILD: ${{ runner.temp }}/dmg-tools/bin/dmgbuild
+          DERIVED_DATA: ${{ runner.temp }}/copy-cat-build
+        run: scripts/build-dmg.sh "$GITHUB_REF_NAME" "build/release/Copy-Cat-$GITHUB_REF_NAME.dmg"
+
+      - name: Sign Sparkle update and appcast
+        env:
+          DERIVED_DATA: ${{ runner.temp }}/copy-cat-build
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          tools="$DERIVED_DATA/SourcePackages/artifacts/sparkle/Sparkle/bin"
+          printf '%s\n' "$SPARKLE_PRIVATE_KEY" | "$tools/generate_appcast" --ed-key-file - \
+            --download-url-prefix "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/" \
+            --link "https://github.com/$GITHUB_REPOSITORY/releases/tag/$tag" \
+            --maximum-deltas 0 build/release
+          feed="build/release/appcast.xml"
+          signature=$(xmllint --xpath 'string(/rss/channel/item/enclosure/@*[local-name()="edSignature"])' "$feed")
+          : "${signature:?The appcast is missing a signature for the DMG}"
+          printf '%s\n' "$SPARKLE_PRIVATE_KEY" | "$tools/sign_update" --ed-key-file - --verify "$feed"
+          printf '%s\n' "$SPARKLE_PRIVATE_KEY" | "$tools/sign_update" --ed-key-file - \
+            --verify "build/release/Copy-Cat-$tag.dmg" "$signature"
+
+      - name: Publish the signed release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          asset="build/release/Copy-Cat-$tag.dmg"
+          appcast="build/release/appcast.xml"
+          if draft=$(gh release view "$tag" --json isDraft --jq .isDraft); then
+            if [[ "$draft" != true ]]; then
+              echo "::error::Release $tag is already published."
+              exit 1
+            fi
+            gh release upload "$tag" "$asset" "$appcast" --clobber
+          else
+            gh release create "$tag" "$asset" "$appcast" --verify-tag --draft --title "Copy Cat $tag" --generate-notes
+          fi
+          gh release edit "$tag" --draft=false --latest
+
+      - name: Remove temporary signing keychain
+        if: always()
+        run: |
+          keychain="$RUNNER_TEMP/copy-cat.keychain-db"
+          if [[ -f "$keychain" ]]; then
+            security delete-keychain "$keychain"
+          fi
