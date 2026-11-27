@@ -92,13 +92,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             }
             return
         }
-        let previousEditor = editor
-        previousEditor?.window?.orderOut(nil)
+        let previousWindow = editor?.window as? CaptureWindow
+        let restorePreviousWindow = previousWindow?.isVisible == true && previousWindow?.isMiniaturized == false
+        previousWindow?.orderOut(nil)
         settings?.orderOut(nil)
-        picker.begin { [weak self] rectangle in
+        picker.begin { [weak self, weak previousWindow] rectangle in
             guard let self else { return }
             guard let rectangle else {
-                previousEditor?.window?.makeKeyAndOrderFront(nil)
+                if restorePreviousWindow { self.restoreEditor(previousWindow) }
                 return
             }
             self.capturing = true
@@ -108,7 +109,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                     // Let WindowServer commit the hidden picker windows before the one-shot capture.
                     try await Task.sleep(for: .milliseconds(50))
                     let screenshot = try await ScreenCapture.take(rectangle)
-                    previousEditor?.close()
+                    previousWindow?.close()
                     self.openEditor(screenshot)
                 } catch {
                     if !self.recordingAccess.refresh() {
@@ -120,10 +121,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                     alert.messageText = "Couldn’t capture the selected area"
                     alert.informativeText = "Make sure Copy Cat has screen recording permission and the selected display is still connected. Then try again."
                     alert.runModal()
-                    previousEditor?.window?.makeKeyAndOrderFront(nil)
+                    if restorePreviousWindow { self.restoreEditor(previousWindow) }
                 }
             }
         }
+    }
+
+    private func restoreEditor(_ window: CaptureWindow?) {
+        guard let window, !window.isClosed, editor?.window === window else { return }
+        window.makeKeyAndOrderFront(nil)
     }
 
     private func openCapturePermissionSettings() {
@@ -299,11 +305,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let size = CGSize(width: min(width, area.width * 0.94), height: min(height, area.height * 0.90))
         window.setFrame(CGRect(x: area.midX - size.width / 2, y: area.midY - size.height / 2, width: size.width, height: size.height), display: false)
         window.isReleasedWhenClosed = false
+        window.isRestorable = false
         let controller = NSWindowController(window: window)
         editor = controller
-        windows.observe(window) { [weak self, weak model] in
-            model?.close()
-            self?.editor = nil
+        window.delegate = windows
+        window.onClose = { [weak self, weak window] in
+            guard let self, self.editor?.window === window else { return }
+            self.editor = nil
         }
         NSApp.activate()
         controller.showWindow(nil)
@@ -371,6 +379,8 @@ private final class WindowObserver: NSObject, NSWindowDelegate {
 private final class CaptureWindow: NSWindow {
     weak var model: CaptureEditorModel?
     var saveFolder: () -> URL = { .documentsDirectory }
+    var onClose: (() -> Void)?
+    private(set) var isClosed = false
     private var confirming = false
 
     override var undoManager: UndoManager? { model?.undoManager }
@@ -388,7 +398,18 @@ private final class CaptureWindow: NSWindow {
         }
     }
 
-    func closeAfterConfirmation() { super.close() }
+    func closeAfterConfirmation() {
+        guard !isClosed else { return }
+        isClosed = true
+        model?.close()
+        model = nil
+        contentViewController = nil
+        contentView = nil
+        let completion = onClose
+        onClose = nil
+        super.close()
+        completion?()
+    }
 
     func requestCloseOnFocusLoss() {
         guard needsSaveConfirmation, canConfirmDismissal, model?.saving != true else { return }

@@ -60,7 +60,7 @@ final class RegionPicker {
     private var pointer = NSEvent.mouseLocation
     private var moveOrigin: CGPoint?
     private var mouseBeforeMove: CGPoint?
-    private var previousWindow: NSWindow?
+    private weak var previousWindow: NSWindow?
     private var completion: ((CGRect?) -> Void)?
     private var primaryTop: CGFloat = 0
 
@@ -173,7 +173,9 @@ final class RegionPicker {
         destination = nil
         moveOrigin = nil
         mouseBeforeMove = nil
-        if area == nil { previousWindow?.makeKey() }
+        if area == nil, let previousWindow, previousWindow.isVisible, !previousWindow.isMiniaturized {
+            previousWindow.makeKey()
+        }
         previousWindow = nil
         callback(area)
     }
