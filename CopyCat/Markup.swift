@@ -4,10 +4,10 @@ import CoreImage.CIFilterBuiltins
 import CoreText
 
 enum EditorTool: String, CaseIterable, Identifiable {
-    case select = "Select Text"
-    case arrange = "Move or Resize Annotation"
+    case select = "Select Text or Adjust Annotations"
     case pencil = "Pencil"
     case text = "Text"
+    case line = "Line"
     case arrow = "Arrow"
     case rectangle = "Rectangle"
     case blur = "Blur"
@@ -17,9 +17,9 @@ enum EditorTool: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .select: "cursorarrow"
-        case .arrange: "selection.pin.in.out"
         case .pencil: "pencil"
         case .text: "textformat"
+        case .line: "line.diagonal"
         case .arrow: "arrow.up.right"
         case .rectangle: "rectangle"
         case .blur: "aqi.medium"
@@ -139,31 +139,46 @@ enum Markup {
         let anchor = CGPoint(x: mark.start.x * size.width, y: mark.start.y * size.height)
         let bounds: CGRect
         switch mark.tool {
-        case .pencil:
-            let points = mark.points.isEmpty ? [mark.start] : mark.points
-            let x = points.map(\.x)
-            let y = points.map(\.y)
-            bounds = CGRect(x: x.min()!, y: y.min()!, width: x.max()! - x.min()!, height: y.max()! - y.min()!)
-                .pixels(in: size).insetBy(dx: -stroke / 2, dy: -stroke / 2)
-        case .arrow:
-            let end = CGPoint(x: mark.end.x * size.width, y: mark.end.y * size.height)
-            let corners = arrowHead(from: anchor, to: end, stroke: stroke)
-            let points = [anchor, end, corners.0, corners.1]
-            let x = points.map(\.x)
-            let y = points.map(\.y)
-            bounds = CGRect(x: x.min()!, y: y.min()!, width: x.max()! - x.min()!, height: y.max()! - y.min()!)
-                .insetBy(dx: -stroke / 2, dy: -stroke / 2)
+        case .pencil, .line, .arrow, .rectangle:
+            bounds = strokePath(for: mark, size: size).boundingBoxOfPath.insetBy(dx: -stroke / 2, dy: -stroke / 2)
         case .step:
             let radius = max(10, stroke * 2.8)
             bounds = CGRect(x: anchor.x - radius, y: anchor.y - radius, width: radius * 2, height: radius * 2)
         case .text:
             bounds = textLayout(mark, at: anchor, size: size).rect
-        case .rectangle:
-            bounds = mark.bounds.pixels(in: size).insetBy(dx: -stroke / 2, dy: -stroke / 2)
-        case .blur, .select, .arrange:
+        case .blur, .select:
             bounds = mark.bounds.pixels(in: size)
         }
         return bounds.normalized(in: size)
+    }
+
+    static func strokePath(for mark: Mark, size: CGSize) -> CGPath {
+        let path = CGMutablePath()
+        let start = CGPoint(x: mark.start.x * size.width, y: mark.start.y * size.height)
+        switch mark.tool {
+        case .pencil:
+            if mark.points.count < 2 {
+                path.move(to: start)
+                path.addLine(to: start)
+            } else {
+                path.addLines(between: mark.points.map { CGPoint(x: $0.x * size.width, y: $0.y * size.height) })
+            }
+        case .line, .arrow:
+            let end = CGPoint(x: mark.end.x * size.width, y: mark.end.y * size.height)
+            path.move(to: start)
+            path.addLine(to: end)
+            if mark.tool == .arrow {
+                let corners = arrowHead(from: start, to: end, stroke: mark.style.strokeWidth * mark.pixelScale)
+                path.move(to: corners.0)
+                path.addLine(to: end)
+                path.addLine(to: corners.1)
+            }
+        case .rectangle:
+            path.addRect(mark.bounds.pixels(in: size))
+        case .text, .step, .blur, .select:
+            break
+        }
+        return path
     }
 
     private static func arrowHead(from start: CGPoint, to end: CGPoint, stroke: CGFloat) -> (CGPoint, CGPoint) {
@@ -185,33 +200,16 @@ enum Markup {
         }
         let stroke = mark.style.strokeWidth * mark.pixelScale
         let start = CGPoint(x: mark.start.x * size.width, y: mark.start.y * size.height)
-        let end = CGPoint(x: mark.end.x * size.width, y: mark.end.y * size.height)
         context.setLineCap(.round)
         context.setLineJoin(.round)
         context.setStrokeColor(mark.style.color)
         context.setLineWidth(stroke)
         switch mark.tool {
-        case .pencil:
-            if mark.points.count < 2 {
-                context.setFillColor(mark.style.color)
-                context.fillEllipse(in: CGRect(x: start.x - stroke / 2, y: start.y - stroke / 2, width: stroke, height: stroke))
-            } else {
-                let points = mark.points.map { CGPoint(x: $0.x * size.width, y: $0.y * size.height) }
-                context.addLines(between: points)
-                context.strokePath()
-            }
+        case .pencil, .line, .arrow, .rectangle:
+            context.addPath(strokePath(for: mark, size: size))
+            context.strokePath()
         case .text:
             drawText(mark, at: start, in: context, size: size)
-        case .arrow:
-            let corners = arrowHead(from: start, to: end, stroke: stroke)
-            context.move(to: start)
-            context.addLine(to: end)
-            context.move(to: corners.0)
-            context.addLine(to: end)
-            context.addLine(to: corners.1)
-            context.strokePath()
-        case .rectangle:
-            context.stroke(mark.bounds.pixels(in: size))
         case .step:
             let radius = max(10, stroke * 2.8)
             let circle = CGRect(x: start.x - radius, y: start.y - radius, width: radius * 2, height: radius * 2)
@@ -226,7 +224,7 @@ enum Markup {
             context.textMatrix = .identity
             context.textPosition = CGPoint(x: start.x - box.midX, y: start.y - box.midY)
             CTLineDraw(line, context)
-        case .select, .arrange, .blur:
+        case .select, .blur:
             break
         }
     }

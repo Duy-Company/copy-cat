@@ -8,7 +8,7 @@ Copy Cat is a macOS app for capturing a region of your screen, annotating screen
 
 - **Capture a region with a shortcut.** Use **⌘⇧D** by default, record a custom shortcut, or use **Replace macOS Screenshot** to capture with **⌘⇧4**.
 - **Select, copy, and translate text.** Drag to select text in a screenshot, press **⌘C** to copy it, or click the translation icon. Copy Cat also detects QR codes and barcodes.
-- **Annotate screenshots.** Draw freehand or add arrows, rectangles, text, numbered steps, and blur. Move or resize annotations and undo or redo edits.
+- **Annotate screenshots.** Draw freehand or add straight lines, arrows, rectangles, text, numbered steps, and blur. Keep drawing with the same tool, or click a mark to move or resize it. The pointer also lets you drag marks directly.
 - **Frame your screenshots.** Hover to preview Minimal, Gradient, Night, Window, Browser, or Paper. Apply a frame instantly or select **No Frame**. Copy Cat remembers the last choice. Change padding and drop shadows in **Settings → Frames**.
 - **Copy, save, or pin.** Copy a PNG to the clipboard, save it to a chosen folder, or pin it in a floating window. All three include your annotations and frame.
 - **Launch at login.** Copy Cat opens automatically when you sign in by default. Change this behavior or hide the menu bar icon in **Settings → General**.
@@ -18,7 +18,8 @@ Copy Cat is a macOS app for capturing a region of your screen, annotating screen
 1. Open the `.dmg` and drag **Copy Cat** into **Applications**. Open the app from that folder.
 2. Allow screen capture in **System Settings → Privacy & Security → Screen & System Audio Recording**. Relaunch the app if macOS asks.
 3. Press **⌘⇧D**, then drag to select a region. Hold **Shift** for a square, hold **Space** to move the selection, or press **Esc** to cancel.
-4. Download Apple's language packs in **Settings → Translation** to translate selected text. Copy Cat defaults to Vietnamese and English.
+4. Save, copy, or pin your screenshot before switching apps, displays, or Spaces. Minimizing or closing the editor or starting another capture also discards the current screenshot without prompting.
+5. Download Apple's language packs in **Settings → Translation** to translate selected text. Copy Cat defaults to Vietnamese and English.
 
 Choose **Check for Updates…** in the Copy Cat menu or **Settings → About** to check for and install updates.
 

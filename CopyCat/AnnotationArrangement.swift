@@ -18,9 +18,7 @@ struct AnnotationArrangement {
     let corner: Corner?
     let proportional: Bool
 
-    static func hit(at point: CGPoint, marks: [Mark], selected: UUID?,
-                    width: CGFloat, height: CGFloat, pixels: CGSize) -> Self? {
-        let size = CGSize(width: width, height: height)
+    static func hit(at point: CGPoint, marks: [Mark], selected: UUID?, size: CGSize, pixels: CGSize) -> Self? {
         if let mark = marks.first(where: { $0.id == selected }) {
             let frame = mark.arrangedBounds(in: pixels)
             let rect = frame.onImage(size)
@@ -33,8 +31,25 @@ struct AnnotationArrangement {
             }
         }
         let ordered = marks.filter(\.concealsText) + marks.filter { !$0.concealsText }
-        guard let mark = ordered.reversed().first(where: {
-            $0.arrangedBounds(in: pixels).onImage(size).insetBy(dx: -4, dy: -4).contains(point)
+        guard let mark = ordered.reversed().first(where: { mark in
+            let rect = mark.arrangedBounds(in: pixels).onImage(size)
+            guard rect.insetBy(dx: -4, dy: -4).contains(point) else { return false }
+            switch mark.tool {
+            case .pencil, .line, .arrow, .rectangle:
+                // Map the click back to the original stroke, including moves and resizes.
+                let source = (mark.sourceFrame ?? mark.arrangedBounds(in: pixels)).pixels(in: pixels)
+                guard !rect.isEmpty else { return false }
+                let sx = source.width / rect.width
+                let sy = source.height / rect.height
+                let local = CGPoint(x: source.minX + (point.x - rect.minX) * sx,
+                                    y: source.maxY - (point.y - rect.minY) * sy)
+                let width = mark.style.strokeWidth * mark.pixelScale + 8 * min(sx, sy)
+                return Markup.strokePath(for: mark, size: pixels)
+                    .copy(strokingWithWidth: width, lineCap: .round, lineJoin: .round, miterLimit: 10)
+                    .contains(local)
+            default:
+                return true
+            }
         }) else { return nil }
         return Self(id: mark.id, frame: mark.arrangedBounds(in: pixels), corner: nil, proportional: false)
     }

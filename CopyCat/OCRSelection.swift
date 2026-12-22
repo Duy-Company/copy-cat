@@ -13,6 +13,8 @@ struct OCRSelectionSurface: NSViewRepresentable {
     let selection: OCRSelection?
     let update: (OCRSelection?, Bool) -> Void
     let copy: (String) -> Void
+    let beginAnnotation: (CGPoint) -> Bool
+    let dragAnnotation: (CGSize, Bool) -> Void
 
     func makeNSView(context: Context) -> Surface { Surface() }
 
@@ -24,6 +26,8 @@ struct OCRSelectionSurface: NSViewRepresentable {
         view.selection = selection
         view.update = update
         view.copySelection = copy
+        view.beginAnnotation = beginAnnotation
+        view.dragAnnotation = dragAnnotation
     }
 
     final class Surface: NSView {
@@ -40,6 +44,9 @@ struct OCRSelectionSurface: NSViewRepresentable {
         var selection: OCRSelection?
         var update: ((OCRSelection?, Bool) -> Void)?
         var copySelection: ((String) -> Void)?
+        var beginAnnotation: ((CGPoint) -> Bool)?
+        var dragAnnotation: ((CGSize, Bool) -> Void)?
+        private var annotationOrigin: CGPoint?
         private var start: Position?
 
         override var isFlipped: Bool { true }
@@ -55,7 +62,8 @@ struct OCRSelectionSurface: NSViewRepresentable {
         override func mouseDown(with event: NSEvent) {
             window?.makeFirstResponder(self)
             let point = convert(event.locationInWindow, from: nil)
-            start = position(at: point, extending: false)
+            annotationOrigin = beginAnnotation?(point) == true ? point : nil
+            start = annotationOrigin == nil ? position(at: point, extending: false) : nil
             update?(nil, start != nil)
         }
 
@@ -66,6 +74,7 @@ struct OCRSelectionSurface: NSViewRepresentable {
         override func mouseUp(with event: NSEvent) {
             extendSelection(to: convert(event.locationInWindow, from: nil), dragging: false)
             start = nil
+            annotationOrigin = nil
         }
 
         @objc func copy(_ sender: Any?) {
@@ -87,6 +96,10 @@ struct OCRSelectionSurface: NSViewRepresentable {
         }
 
         private func extendSelection(to point: CGPoint, dragging: Bool) {
+            if let origin = annotationOrigin {
+                dragAnnotation?(CGSize(width: point.x - origin.x, height: point.y - origin.y), dragging)
+                return
+            }
             guard let start, let end = position(at: point, extending: true) else {
                 update?(nil, false)
                 return

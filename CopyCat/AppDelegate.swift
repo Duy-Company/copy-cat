@@ -17,7 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var editor: NSWindowController?
     private var pins: [UUID: NSWindowController] = [:]
     private var subscriptions: Set<AnyCancellable> = []
-    private var capturing = false
+    private var captureTask: Task<Void, Never>?
     private let windows = WindowObserver()
 
     static func main() {
@@ -32,6 +32,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         NSApp.appearance = NSAppearance(named: .aqua)
         launchAtLogin.configureDefault()
         updates.start()
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(dismissCapture(_:)),
+            name: NSWorkspace.activeSpaceDidChangeNotification, object: nil
+        )
         shortcut.action = { [weak self] in self?.beginCapture() }
         let registered = shortcut.register(preferences.shortcut)
         preferences.$showMenuBar.sink { [weak self] enabled in self?.configureStatusItem(enabled) }.store(in: &subscriptions)
@@ -48,28 +52,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if let window = editor?.window, window.isVisible {
-            window.makeKeyAndOrderFront(nil)
-            NSApp.activate()
-        } else {
-            openSettings()
-        }
+        if editor == nil { openSettings() }
         return false
     }
 
     func applicationDidResignActive(_ notification: Notification) {
-        if let window = editor?.window as? CaptureWindow, window.isVisible {
-            window.requestCloseOnFocusLoss()
-        }
+        dismissCapture(notification)
     }
 
-    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let window = editor?.window as? CaptureWindow, window.needsSaveConfirmation else { return .terminateNow }
-        guard window.canConfirmDismissal else { return .terminateCancel }
-        window.confirmDismissal { approved in
-            sender.reply(toApplicationShouldTerminate: approved)
-        }
-        return .terminateLater
+    @objc private func dismissCapture(_ notification: Notification) {
+        captureTask?.cancel()
+        editor?.window?.close()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -78,40 +71,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     @objc private func beginCapture() {
-        guard !capturing else { return }
+        guard captureTask == nil else { return }
         if picker.isRunning { picker.finish(nil); return }
+        editor?.window?.close()
         guard recordingAccess.refresh() else {
             openCapturePermissionSettings()
             return
         }
-        if let window = editor?.window as? CaptureWindow, window.needsSaveConfirmation {
-            window.confirmDismissal { [weak self, weak window] approved in
-                guard approved else { return }
-                window?.closeAfterConfirmation()
-                self?.beginCapture()
-            }
-            return
-        }
-        let previousWindow = editor?.window as? CaptureWindow
-        let restorePreviousWindow = previousWindow?.isVisible == true && previousWindow?.isMiniaturized == false
-        previousWindow?.orderOut(nil)
         settings?.orderOut(nil)
-        picker.begin { [weak self, weak previousWindow] rectangle in
-            guard let self else { return }
-            guard let rectangle else {
-                if restorePreviousWindow { self.restoreEditor(previousWindow) }
-                return
-            }
-            self.capturing = true
-            Task {
-                defer { self.capturing = false }
+        picker.begin { [weak self] rectangle in
+            guard let self, let rectangle,
+                  let screen = NSScreen.screens.first(where: \.containsPointer) else { return }
+            self.captureTask = Task {
+                defer { self.captureTask = nil }
                 do {
                     // Let WindowServer commit the hidden picker windows before the one-shot capture.
                     try await Task.sleep(for: .milliseconds(50))
                     let screenshot = try await ScreenCapture.take(rectangle)
-                    previousWindow?.close()
-                    self.openEditor(screenshot)
+                    try Task.checkCancellation()
+                    guard screen.containsPointer else { return }
+                    self.openEditor(screenshot, on: screen)
                 } catch {
+                    guard !Task.isCancelled else { return }
                     if !self.recordingAccess.refresh() {
                         self.openCapturePermissionSettings()
                         return
@@ -121,15 +102,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                     alert.messageText = "Couldn’t capture the selected area"
                     alert.informativeText = "Make sure Copy Cat has screen recording permission and the selected display is still connected. Then try again."
                     alert.runModal()
-                    if restorePreviousWindow { self.restoreEditor(previousWindow) }
                 }
             }
         }
-    }
-
-    private func restoreEditor(_ window: CaptureWindow?) {
-        guard let window, !window.isClosed, editor?.window === window else { return }
-        window.makeKeyAndOrderFront(nil)
     }
 
     private func openCapturePermissionSettings() {
@@ -282,7 +257,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         return item
     }
 
-    private func openEditor(_ screenshot: CapturedScreen) {
+    private func openEditor(_ screenshot: CapturedScreen, on screen: NSScreen) {
         let image = screenshot.image
         let model = CaptureEditorModel(image: image, captureScale: screenshot.scale, preferences: preferences)
         let view = CaptureEditor(model: model, preferences: preferences,
@@ -290,15 +265,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                                  pin: { [weak self] image in self?.openPin(image) })
         let window = CaptureWindow(contentViewController: NSHostingController(rootView: view))
         window.model = model
-        window.saveFolder = { [weak self] in self?.preferences.saveFolder ?? .documentsDirectory }
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
         window.title = "Copy Cat — Screenshot"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.backgroundColor = .white
         window.minSize = NSSize(width: 630, height: 264)
-        let area = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) }?.visibleFrame
-            ?? NSScreen.main?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1152, height: 720)
+        let area = screen.visibleFrame
         let outputSize = model.frameLayout.size
         let width = max(630, outputSize.width / screenshot.scale + 40)
         let height = max(264, outputSize.height / screenshot.scale + 156)
@@ -316,6 +289,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         NSApp.activate()
         controller.showWindow(nil)
         window.makeKeyAndOrderFront(nil)
+        window.dismissOnDisplayExit(screen)
         model.startAnalysis()
     }
 
@@ -360,47 +334,67 @@ private final class WindowObserver: NSObject, NSWindowDelegate {
         actions.removeValue(forKey: ObjectIdentifier(window))?()
     }
 
-    func windowShouldClose(_ sender: NSWindow) -> Bool {
-        guard let window = sender as? CaptureWindow, window.needsSaveConfirmation else { return true }
-        window.close()
-        return false
+    func windowDidMiniaturize(_ notification: Notification) {
+        (notification.object as? CaptureWindow)?.close()
+    }
+
+    func windowDidResignMain(_ notification: Notification) {
+        guard let window = notification.object as? CaptureWindow else { return }
+        Task { @MainActor [weak window] in
+            guard let window, !window.isMainWindow, window.attachedSheet == nil else { return }
+            window.close()
+        }
     }
 
     func windowDidResignKey(_ notification: Notification) {
         guard let window = notification.object as? CaptureWindow else { return }
         Task { @MainActor [weak window] in
-            guard let window, window.isVisible, !window.isKeyWindow,
-                  !(NSApp.keyWindow is NSPanel) else { return }
-            window.requestCloseOnFocusLoss()
+            guard let window, !window.isKeyWindow, window.attachedSheet == nil else { return }
+            // The editor's popovers and color picker can temporarily take key status.
+            if NSApp.keyWindow is NSPanel, !(NSApp.keyWindow is PinPanel) { return }
+            window.close()
         }
     }
 }
 
+private extension NSScreen {
+    var containsPointer: Bool { NSMouseInRect(NSEvent.mouseLocation, frame, false) }
+}
+
 private final class CaptureWindow: NSWindow {
     weak var model: CaptureEditorModel?
-    var saveFolder: () -> URL = { .documentsDirectory }
     var onClose: (() -> Void)?
-    private(set) var isClosed = false
-    private var confirming = false
+    private var isClosed = false
+    private var mouseMonitors: [Any] = []
 
     override var undoManager: UndoManager? { model?.undoManager }
-    var needsSaveConfirmation: Bool { model?.needsSaveConfirmation == true }
-    var canConfirmDismissal: Bool { attachedSheet == nil && !confirming }
 
     override func miniaturize(_ sender: Any?) { close() }
     override func performMiniaturize(_ sender: Any?) { close() }
     override func performClose(_ sender: Any?) { close() }
 
-    override func close() {
-        guard needsSaveConfirmation else { closeAfterConfirmation(); return }
-        confirmDismissal { [weak self] approved in
-            if approved { self?.closeAfterConfirmation() }
+    func dismissOnDisplayExit(_ display: NSScreen) {
+        guard NSScreen.screens.count > 1 else { return }
+        // Crossing displays alone doesn't necessarily change the key window or Space.
+        let checkDisplay = { [weak self] in
+            if !display.containsPointer { self?.close() }
         }
+        let events: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged]
+        mouseMonitors = [
+            NSEvent.addLocalMonitorForEvents(matching: events) { event in
+                checkDisplay()
+                return event
+            },
+            NSEvent.addGlobalMonitorForEvents(matching: events) { _ in checkDisplay() }
+        ].compactMap { $0 }
     }
 
-    func closeAfterConfirmation() {
+    override func close() {
         guard !isClosed else { return }
         isClosed = true
+        mouseMonitors.forEach(NSEvent.removeMonitor)
+        mouseMonitors.removeAll()
+        if let attachedSheet { endSheet(attachedSheet, returnCode: .cancel) }
         model?.close()
         model = nil
         contentViewController = nil
@@ -409,39 +403,6 @@ private final class CaptureWindow: NSWindow {
         onClose = nil
         super.close()
         completion?()
-    }
-
-    func requestCloseOnFocusLoss() {
-        guard needsSaveConfirmation, canConfirmDismissal, model?.saving != true else { return }
-        close()
-    }
-
-    func confirmDismissal(_ completion: @escaping (Bool) -> Void) {
-        guard !confirming else { completion(false); return }
-        guard let model, model.needsSaveConfirmation else { completion(true); return }
-        guard attachedSheet == nil else { completion(false); return }
-        confirming = true
-        let alert = NSAlert()
-        alert.messageText = "Save this screenshot?"
-        alert.informativeText = "Save “\(model.title)” before closing this window."
-        alert.addButton(withTitle: "Save")
-        alert.addButton(withTitle: "Discard")
-        alert.addButton(withTitle: "Keep Editing")
-        alert.buttons[1].hasDestructiveAction = true
-        alert.buttons[2].keyEquivalent = "\u{1b}"
-        alert.beginSheetModal(for: self) { [weak self, weak model] response in
-            guard let self else { completion(false); return }
-            if response == .alertFirstButtonReturn, let model {
-                Task {
-                    let saved = await model.saveImage(to: self.saveFolder())
-                    self.confirming = false
-                    completion(saved && !model.needsSaveConfirmation)
-                }
-            } else {
-                self.confirming = false
-                completion(response == .alertSecondButtonReturn)
-            }
-        }
     }
 }
 

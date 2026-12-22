@@ -51,20 +51,10 @@ final class CaptureEditorModel: ObservableObject {
     private var translationTask: Task<Void, Never>?
     private var feedbackTask: Task<Void, Never>?
     private var closed = false
-    private var revision = UUID()
-    private var savedTitle: String?
-    private var savedRevision: UUID?
-    private var savedFrame: ScreenshotFrame?
 
     struct BlurPatch: Sendable {
         let rect: CGRect
         let image: CGImage
-    }
-
-    var needsSaveConfirmation: Bool {
-        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !name.isEmpty && name != Self.defaultTitle
-            && (savedTitle != name || savedRevision != revision || savedFrame != preferences.screenshotFrame)
     }
 
     var imageSize: CGSize { CGSize(width: image.width, height: image.height) }
@@ -115,8 +105,7 @@ final class CaptureEditorModel: ObservableObject {
     func append(_ mark: Mark) {
         var item = mark
         item.sourceFrame = Markup.intrinsicBounds(for: item, size: imageSize)
-        edit(marks + [item], selection: item.id)
-        tool = .arrange
+        edit(marks + [item], selection: nil)
     }
 
     func moveAnnotation(_ id: UUID, to frame: CGRect) {
@@ -127,20 +116,18 @@ final class CaptureEditorModel: ObservableObject {
         edit(updated, selection: id)
     }
 
-    private func edit(_ replacement: [Mark], selection nextSelection: UUID?, revision nextRevision: UUID = UUID()) {
+    private func edit(_ replacement: [Mark], selection nextSelection: UUID?) {
         let previous = marks
-        let previousRevision = revision
         let previousSelection = selectedAnnotation
         let needsGroup = !undoManager.isUndoing && !undoManager.isRedoing
         if needsGroup { undoManager.beginUndoGrouping() }
         undoManager.registerUndo(withTarget: self) {
-            $0.edit(previous, selection: previousSelection, revision: previousRevision)
+            $0.edit(previous, selection: previousSelection)
         }
         undoManager.setActionName("Annotation")
         if needsGroup { undoManager.endUndoGrouping() }
         marks = replacement
         selectedAnnotation = nextSelection
-        revision = nextRevision
         selection = nil
         clearTranslation()
         updateBlurPatches()
@@ -287,7 +274,6 @@ final class CaptureEditorModel: ObservableObject {
         let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let frame = frameLayout
         let frameTitle = displayTitle
-        let revision = revision
         let saved = await Task.detached(priority: .userInitiated) {
             guard let data = Self.render(image, marks: marks, frame: frame, title: frameTitle).flatMap(Self.png) else { return false }
             return (try? Self.writePNG(data, to: folder, title: name)) != nil
@@ -295,9 +281,6 @@ final class CaptureEditorModel: ObservableObject {
         saving = false
         guard !closed else { return saved }
         if saved {
-            savedTitle = name
-            savedRevision = revision
-            savedFrame = frame.frame
             let folderName = folder == .documentsDirectory ? "Documents" : FileManager.default.displayName(atPath: folder.path)
             showFeedback("Saved to \(folderName)", saved: true)
         } else {

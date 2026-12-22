@@ -113,6 +113,7 @@ struct CaptureEditor: View {
         HStack(spacing: 4) {
             ForEach(EditorTool.allCases) { tool in
                 Button {
+                    model.selectedAnnotation = nil
                     model.tool = tool
                     showTextStyle = false
                 } label: {
@@ -138,7 +139,7 @@ struct CaptureEditor: View {
                 toolbarButton("Text Style", icon: "textformat.size") { showTextStyle.toggle() }
                     .popover(isPresented: $showTextStyle) { textStyle }
             }
-            if [.pencil, .arrow, .rectangle, .step].contains(model.tool) {
+            if [.pencil, .line, .arrow, .rectangle, .step].contains(model.tool) {
                 Menu {
                     ForEach([2, 3, 5, 8], id: \.self) { width in
                         Button("\(width) pt") { style.strokeWidth = CGFloat(width) }
@@ -221,7 +222,10 @@ private struct ScreenshotCanvas: View {
             let x = origin.x + layout.imageRect.minX * zoom
             let y = origin.y + layout.imageRect.minY * zoom
             ZStack(alignment: .topLeading) {
-                Color.white.onTapGesture { updateSelection(nil) }
+                Color.white.onTapGesture {
+                    model.selectedAnnotation = nil
+                    updateSelection(nil)
+                }
                 if framed {
                     Canvas { context, _ in
                         context.withCGContext { cg in
@@ -278,8 +282,14 @@ private struct ScreenshotCanvas: View {
                                               bottomTrailingRadius: layout.radius * zoom,
                                               topTrailingRadius: layout.imageTopRadius * zoom,
                                               style: .circular))
-            if model.tool == .arrange {
-                arrangementLayer(size: size, pixels: pixels)
+            if let selected = model.selectedAnnotation, let mark = model.marks.first(where: { $0.id == selected }) {
+                let box = displayedFrame(mark, pixels: pixels).onImage(size)
+                Rectangle().strokeBorder(Theme.orange, lineWidth: 1).at(box)
+                ForEach(AnnotationArrangement.Corner.allCases, id: \.self) { corner in
+                    Circle().fill(.white).overlay { Circle().strokeBorder(Theme.orange, lineWidth: 1.3) }
+                        .frame(width: 7, height: 7)
+                        .position(corner.location(in: box))
+                }
             }
             if model.tool == .select {
                 if let selection = model.selection {
@@ -287,10 +297,20 @@ private struct ScreenshotCanvas: View {
                         Color.accentColor.opacity(0.27).at(rect.onImage(size)).allowsHitTesting(false)
                     }
                 }
-                OCRSelectionSurface(lines: model.visibleLines, selection: model.selection, update: updateSelection) { model.copyText($0) }
-                    .frame(width: size.width, height: size.height)
+                OCRSelectionSurface(
+                    lines: model.visibleLines, selection: model.selection, update: updateSelection,
+                    copy: { model.copyText($0) },
+                    beginAnnotation: { point in
+                        beginArrangement(at: point, size: size, pixels: pixels)
+                        return arrangement != nil
+                    },
+                    dragAnnotation: { translation, dragging in
+                        updateArrangement(by: translation, size: size, dragging: dragging)
+                    }
+                )
+                .frame(width: size.width, height: size.height)
                 barcodeLayers(size: size)
-            } else if model.tool != .arrange {
+            } else {
                 drawingLayer(size: size, pixels: pixels)
             }
         }
@@ -387,7 +407,7 @@ private struct ScreenshotCanvas: View {
                     }
                 }
                 for var mark in model.marks where !mark.concealsText {
-                    if arrangement?.id == mark.id { mark.frame = arrangedFrame }
+                    if arrangement?.id == mark.id, let arrangedFrame { mark.frame = arrangedFrame }
                     Markup.drawShape(mark, in: cg, size: pixels)
                 }
                 if let draft {
@@ -405,53 +425,39 @@ private struct ScreenshotCanvas: View {
         context.fill(frame)
     }
 
-    private func arrangementLayer(size: CGSize, pixels: CGSize) -> some View {
-        ZStack(alignment: .topLeading) {
-            ForEach(model.marks) { mark in
-                let box = displayedFrame(mark, pixels: pixels).onImage(size)
-                let isSelected = model.selectedAnnotation == mark.id
-                Rectangle()
-                    .strokeBorder(Theme.orange.opacity(isSelected ? 1 : 0.45),
-                                  style: StrokeStyle(lineWidth: 1, dash: isSelected ? [] : [3, 3]))
-                    .at(box)
-                if isSelected {
-                    ForEach(AnnotationArrangement.Corner.allCases, id: \.self) { corner in
-                        Circle().fill(.white).overlay { Circle().strokeBorder(Theme.orange, lineWidth: 1.3) }
-                            .frame(width: 7, height: 7)
-                            .position(corner.location(in: box))
-                    }
-                }
-            }
+    private func beginArrangement(at point: CGPoint, size: CGSize, pixels: CGSize) {
+        let hit = AnnotationArrangement.hit(at: point, marks: model.marks, selected: model.selectedAnnotation,
+                                            size: size, pixels: pixels)
+        // Drawing tools can start a new stroke on top of an unselected mark.
+        arrangement = model.tool == .select || hit?.id == model.selectedAnnotation ? hit : nil
+        model.selectedAnnotation = arrangement?.id
+    }
+
+    private func updateArrangement(by translation: CGSize, size: CGSize, dragging: Bool) {
+        guard let arrangement else { return }
+        let frame = arrangement.transformed(by: translation, viewSize: size)
+        if dragging {
+            arrangedFrame = frame
+        } else {
+            model.moveAnnotation(arrangement.id, to: frame)
+            self.arrangement = nil
+            arrangedFrame = nil
         }
-        .frame(width: size.width, height: size.height)
-        .contentShape(Rectangle())
-        .gesture(DragGesture(minimumDistance: 0)
-            .onChanged { value in
-                if arrangement == nil {
-                    arrangement = AnnotationArrangement.hit(
-                        at: value.startLocation, marks: model.marks, selected: model.selectedAnnotation,
-                        width: size.width, height: size.height, pixels: pixels
-                    )
-                    model.selectedAnnotation = arrangement?.id
-                }
-                if let arrangement {
-                    arrangedFrame = arrangement.transformed(by: value.translation, viewSize: size)
-                }
-            }
-            .onEnded { value in
-                defer { arrangement = nil; arrangedFrame = nil }
-                guard value.translation != .zero, let arrangement else { return }
-                model.moveAnnotation(arrangement.id, to: arrangement.transformed(by: value.translation, viewSize: size))
-            }
-        )
-        .accessibilityLabel("Annotation canvas")
     }
 
     private func drawingLayer(size: CGSize, pixels: CGSize) -> some View {
-        Rectangle().fill(.clear).contentShape(Rectangle())
+        Rectangle().fill(.clear)
             .frame(width: size.width, height: size.height)
+            .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0)
                 .onChanged { value in
+                    if draft == nil, arrangement == nil, model.selectedAnnotation != nil {
+                        beginArrangement(at: value.startLocation, size: size, pixels: pixels)
+                    }
+                    if arrangement != nil {
+                        updateArrangement(by: value.translation, size: size, dragging: true)
+                        return
+                    }
                     guard model.tool != .text else { return }
                     if draft == nil {
                         let start = normalized(value.startLocation, size: size)
@@ -463,7 +469,23 @@ private struct ScreenshotCanvas: View {
                     draft?.end = point
                 }
                 .onEnded { value in
+                    defer { draft = nil }
+                    if arrangement != nil {
+                        updateArrangement(by: value.translation, size: size, dragging: false)
+                        return
+                    }
+                    let distance = hypot(value.translation.width, value.translation.height)
                     let start = normalized(value.startLocation, size: size)
+                    // A freehand stroke can loop back to its starting point.
+                    let isClick = distance < 3 && (draft?.points.allSatisfy {
+                        hypot(($0.x - start.x) * size.width, ($0.y - start.y) * size.height) < 3
+                    } ?? true)
+                    if isClick, let hit = AnnotationArrangement.hit(
+                        at: value.startLocation, marks: model.marks, selected: nil, size: size, pixels: pixels
+                    ) {
+                        model.selectedAnnotation = hit.id
+                        return
+                    }
                     if model.tool == .text {
                         annotationText = ""
                         textLocation = start
@@ -474,13 +496,14 @@ private struct ScreenshotCanvas: View {
                     let end = normalized(value.location, size: size)
                     mark.end = end
                     if mark.tool == .pencil { mark.points.append(end) }
-                    draft = nil
                     if [.pencil, .step].contains(mark.tool)
-                        || (mark.tool == .arrow && hypot(value.translation.width, value.translation.height) >= 3)
+                        || ([.line, .arrow].contains(mark.tool) && distance >= 3)
                         || (mark.bounds.width * size.width >= 2 && mark.bounds.height * size.height >= 2) {
                         model.append(mark)
                     }
-                })
+                }
+            )
+            .accessibilityLabel("Annotation canvas")
     }
 
     private func addText() {
